@@ -1,0 +1,22 @@
+{
+  "name": "health-mini",
+  "version": "1.0.0",
+  "description": "Tiny dependency-free HTTP health server with pluggable checks.",
+  "main": "index.js",
+  "keywords": [
+    "health",
+    "readiness",
+    "liveness",
+    "http",
+    "docker",
+    "kubernetes"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HanavePtyLtd/health-mini.git"
+  },
+  "bugs": {
+    "url": "https://github.com/HanavePtyLtd/health-mini/issues"
+  }
+}
