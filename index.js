@@ -7,47 +7,83 @@ const pkg = (() => { try { return require('./package.json'); } catch { return {}
  */
 
 /**
- * Start a health server that evaluates named checks.
- * Returns an async stop() function.
- *
- * Env:
- *  - APP_NAME
- *  - HEALTH_PORT
- *  - HEALTH_PATH
+ * Run checks (sync or async) and build the health payload.
+ * @param {HealthCheck[]} checks
+ * @param {(results: Record<string, boolean>) => object} [extra]
  */
-function startHealthServer({ checks = [], extra } = {}) {
+async function buildHealthBody(checks = [], extra) {
+  const results = {};
+  for (const { name, check } of checks) {
+    try {
+      const r = check();
+      results[name] = typeof r?.then === 'function' ? await r : !!r;
+    } catch {
+      results[name] = false;
+    }
+  }
+  const keys = Object.keys(results);
+  const overallOk = keys.length === 0 ? true : keys.every(k => results[k] === true);
+  const body = {
+    status: overallOk ? 'ok' : 'degraded',
+    service: process.env.APP_NAME || 'service',
+    version: pkg.version || 'unknown',
+    checks: results,
+    ...(typeof extra === 'function' ? extra(results) : {}),
+  };
+  return { body, overallOk };
+}
+
+/**
+ * Register a health route on an existing Express app.
+ * This does NOT create a server or listen on a port.
+ *
+ * @param {object} opts
+ * @param {import('express').Express} opts.app - existing Express instance
+ * @param {HealthCheck[]} [opts.checks]
+ * @param {(results: Record<string, boolean>) => object} [opts.extra]
+ * @param {string} [opts.path] - override path, defaults to process.env.HEALTH_PATH || '/health'
+ */
+function registerHealthRoute({ app, checks = [], extra, path } = {}) {
+  if (!app || typeof app.get !== 'function') {
+    throw new Error('registerHealthRoute requires an Express app instance: { app }');
+  }
+  const HEALTH_PATH = path || process.env.HEALTH_PATH || '/health';
+  app.get(HEALTH_PATH, async (_req, res) => {
+    const { body, overallOk } = await buildHealthBody(checks, extra);
+    res.status(overallOk ? 200 : 503).json(body);
+  });
+  return () => {}; // No-op stop/unregister (Express doesn't support easy route removal)
+}
+
+/**
+ * Start a standalone HTTP health server (no Express required).
+ * If an Express app is provided via opts.app, this will register the route instead.
+ *
+ * @param {object} opts
+ * @param {HealthCheck[]} [opts.checks]
+ * @param {(results: Record<string, boolean>) => object} [opts.extra]
+ * @param {number} [opts.port] - override port, defaults to process.env.HEALTH_PORT || 3000
+ * @param {string} [opts.path] - override path, defaults to process.env.HEALTH_PATH || '/health'
+ * @param {import('express').Express} [opts.app] - existing Express instance; if provided, no server is created
+ * @returns {() => Promise<void>} async stop() function
+ */
+function startHealthServer({ checks = [], extra, port, path, app } = {}) {
+  // If an Express app is given, just register the route and return a no-op stopper
+  if (app && typeof app.get === 'function') {
+    registerHealthRoute({ app, checks, extra, path });
+    return async () => {};
+  }
+
   const APP_NAME    = process.env.APP_NAME || 'service';
-  const HEALTH_PORT = Number(process.env.HEALTH_PORT || 3000);
-  const HEALTH_PATH = process.env.HEALTH_PATH || '/health';
+  const HEALTH_PORT = Number(port ?? process.env.HEALTH_PORT ?? 3000);
+  const HEALTH_PATH = path || process.env.HEALTH_PATH || '/health';
 
   const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' || req.url.split('?')[0] !== HEALTH_PATH) {
       res.statusCode = 404;
       return res.end('not found');
     }
-
-    // Run checks (sync or async)
-    const results = {};
-    for (const { name, check } of checks) {
-      try {
-        const r = check();
-        results[name] = typeof r?.then === 'function' ? await r : !!r;
-      } catch {
-        results[name] = false;
-      }
-    }
-
-    const keys = Object.keys(results);
-    const overallOk = keys.length === 0 ? true : keys.every(k => results[k] === true);
-
-    const body = {
-      status: overallOk ? 'ok' : 'degraded',
-      service: APP_NAME,
-      version: pkg.version || 'unknown',
-      checks: results,
-      ...(typeof extra === 'function' ? extra(results) : {}),
-    };
-
+    const { body, overallOk } = await buildHealthBody(checks, extra);
     res.writeHead(overallOk ? 200 : 503, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body));
   });
@@ -59,7 +95,6 @@ function startHealthServer({ checks = [], extra } = {}) {
   const stop = () => new Promise(resolve => server.close(resolve));
   process.on('SIGTERM', async () => { await stop(); process.exit(0); });
   process.on('SIGINT',  async () => { await stop(); process.exit(0); });
-
   return stop;
 }
 
@@ -73,4 +108,4 @@ function makeFlagCheck(name, getter) {
   return { name, check: () => !!getter() };
 }
 
-module.exports = { startHealthServer, setReady, isReady, makeFlagCheck };
+module.exports = { startHealthServer, registerHealthRoute, setReady, isReady, makeFlagCheck };
